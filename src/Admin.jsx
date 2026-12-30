@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { defaultSite, loadSite, saveSite } from "./content.js";
+import { defaultSite, loadDraft, loadLegacyDraft, saveSite } from "./content.js";
 import { deletePdf, getPdf, putPdf } from "./pdf-store.js";
-import { publishSite } from "./github-publish.js";
+import { changedFields, publishSite } from "./github-publish.js";
 import { withBase } from "./paths.js";
 import "./admin.css";
 
@@ -42,7 +42,10 @@ async function compressImage(file) {
 }
 
 export function Admin() {
-  const [content, setContent] = useState(() => clone(loadSite()));
+  const [draft] = useState(loadDraft);
+  const [base, setBase] = useState(draft.base);
+  const [cvChanged, setCvChanged] = useState(draft.cvChanged);
+  const [content, setContent] = useState(() => clone(draft.content));
   const [panel, setPanel] = useState("home");
   const [projectIndex, setProjectIndex] = useState(0);
   const [dailyCategory, setDailyCategory] = useState("photography");
@@ -53,6 +56,8 @@ export function Admin() {
   const [githubToken, setGithubToken] = useState("");
   const [publishing, setPublishing] = useState(false);
   const isOnlineEditor = window.location.hostname.endsWith("github.io");
+  const pending = changedFields(content, base);
+  if (cvChanged) pending.push("CV");
   const daily = content.daily || defaultSite.daily;
   const dailyItems = dailyCategory === "photography" ? daily.photography : (daily[dailyCategory].items || []);
 
@@ -74,10 +79,14 @@ export function Admin() {
     try {
       let savedContent = content;
       if (shouldPublish) {
-        const result = await publishSite({ content, token: githubToken.trim(), getPdf });
+        const result = await publishSite({ content, base, cvChanged, token: githubToken.trim(), getPdf });
         savedContent = result.content;
       }
-      saveSite(savedContent);
+      if (shouldPublish) {
+        setBase(savedContent);
+        setCvChanged(false);
+      }
+      saveSite(savedContent, shouldPublish ? savedContent : base, !shouldPublish && cvChanged);
       setContent(savedContent);
       setDirty(false);
       setStatus(shouldPublish ? "Published · site updating" : "Saved locally");
@@ -136,7 +145,7 @@ export function Admin() {
   return <main className="ve-shell">
     <header className="ve-header">
       <div><small>Wenzhe Xu · local editor</small><h1>Visual editor</h1></div>
-      <div className="ve-actions"><span>{status}</span><button className="ve-save" type="button" onClick={save} disabled={!dirty || publishing}>{isOnlineEditor || githubToken ? "Publish changes" : "Save changes"}</button><a href={withBase()} target="_blank">Open website</a><button type="button" onClick={() => update(clone(defaultSite))}>Reset draft</button></div>
+      <div className="ve-actions"><span>{status}</span><button className="ve-save" type="button" onClick={save} disabled={publishing || (githubToken.trim() ? !pending.length : !dirty)}>{isOnlineEditor || githubToken ? "Publish changes" : "Save changes"}</button><a href={withBase()} target="_blank">Open website</a><button type="button" onClick={() => { setCvChanged(false); update(clone(base)); }}>Reset draft</button></div>
     </header>
     <div className="ve-workspace">
       <aside className="ve-sidebar">
@@ -215,7 +224,10 @@ export function Admin() {
         {panel === "cv" && <section className="ve-panel">
           <h2>CV PDF</h2>
           <p style={{ color: "var(--ve-muted)", fontSize: 12, lineHeight: 1.5 }}>Upload a PDF here to replace the default CV shown on the public CV page.</p>
-          <PdfUpload label="Curriculum vitae PDF" name={content.cvPdfName || ""} storageKey="cv" onNameChange={(cvPdfName) => update({ ...content, cvPdfName })} />
+          <PdfUpload label="Curriculum vitae PDF" name={content.cvPdfName || ""} storageKey="cv" onNameChange={(cvPdfName) => {
+            setCvChanged(true);
+            update({ ...content, cvPdfName });
+          }} />
         </section>}
 
         {panel === "layout" && <section className="ve-panel">
@@ -228,6 +240,13 @@ export function Admin() {
 
         {panel === "publish" && <section className="ve-panel">
           <h2>Publish to GitHub</h2>
+          <p>Changes to publish: {pending.join(", ") || "None"}</p>
+          <button type="button" onClick={() => {
+            if (window.confirm("Load the previous editor draft for review? This replaces unsaved edits.")) {
+              setCvChanged(false);
+              update(clone(loadLegacyDraft()));
+            }
+          }}>Review legacy draft</button>
           <p style={{ color: "var(--ve-muted)", fontSize: 12, lineHeight: 1.55 }}>Enter a fine-grained GitHub token with access only to <strong>wenzhe9/wenzhe9.github.io</strong> and the repository permission <strong>Contents: Read and write</strong>.</p>
           <label className="ve-field"><span>GitHub fine-grained token</span><input type="password" autoComplete="off" value={githubToken} onChange={(event) => setGithubToken(event.target.value)} placeholder="github_pat_…" /></label>
           <p style={{ color: "var(--ve-muted)", fontSize: 11, lineHeight: 1.55 }}>The token stays only in this open editor page. It is not saved in the website, browser storage, or GitHub repository.</p>

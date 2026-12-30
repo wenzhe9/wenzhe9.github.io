@@ -60,17 +60,41 @@ async function createBlob(token, content) {
   });
 }
 
-export async function publishSite({ content, token, getPdf }) {
-  const nextContent = JSON.parse(JSON.stringify(content));
+export function changedFields(content, base) {
+  return Object.keys(content).filter((key) =>
+    !key.startsWith("cvPdf") && JSON.stringify(content[key]) !== JSON.stringify(base[key])
+  );
+}
+
+export async function publishSite({ content, base, cvChanged, token, getPdf }) {
+  const changes = changedFields(content, base);
+  if (!changes.length && !cvChanged) throw new Error("No changes to publish.");
+  const refPath = `/repos/${OWNER}/${REPOSITORY}/git/ref/heads/${BRANCH}`;
+  const ref = await github(refPath, token);
+  const parentSha = ref.object.sha;
+  const parentCommit = await github(`/repos/${OWNER}/${REPOSITORY}/git/commits/${parentSha}`, token);
+
+  // Read and update the same commit. A concurrent push will fail the non-force ref update.
+  const snapshot = await github(
+    `/repos/${OWNER}/${REPOSITORY}/contents/public/site-content.json?ref=${parentSha}`, token
+  );
+  const bytes = Uint8Array.from(atob(snapshot.content), (char) => char.charCodeAt(0));
+  const nextContent = JSON.parse(new TextDecoder().decode(bytes));
+  for (const key of changes) {
+    if (JSON.stringify(nextContent[key]) !== JSON.stringify(base[key])) {
+      throw new Error(`Online ${key} changed. Sync the latest version before publishing.`);
+    }
+    nextContent[key] = structuredClone(content[key]);
+  }
   const files = [];
 
-  if (nextContent.portrait?.startsWith("data:image/")) {
+  if (changes.includes("portrait") && nextContent.portrait?.startsWith("data:image/")) {
     files.push({ path: "public/uploads/portrait.jpg", content: dataUrlToBase64(nextContent.portrait) });
     nextContent.portrait = "/uploads/portrait.jpg";
   }
 
-  for (let index = 0; index < nextContent.projects.length; index += 1) {
-    const project = nextContent.projects[index];
+  const projects = changes.includes("projects") ? nextContent.projects : [];
+  for (const [index, project] of projects.entries()) {
     if (project.image?.startsWith("data:image/")) {
       const path = `public/uploads/project-${index + 1}.jpg`;
       files.push({ path, content: dataUrlToBase64(project.image) });
@@ -88,11 +112,11 @@ export async function publishSite({ content, token, getPdf }) {
     }
   }
 
-  const dailyCollections = [
+  const dailyCollections = changes.includes("daily") ? [
     ["photography", nextContent.daily?.photography || []],
     ["cooking", nextContent.daily?.cooking?.items || []],
     ["cat", nextContent.daily?.cat?.items || []],
-  ];
+  ] : [];
   for (const [category, stories] of dailyCollections) {
     for (let index = 0; index < stories.length; index += 1) {
       const story = stories[index];
@@ -104,24 +128,22 @@ export async function publishSite({ content, token, getPdf }) {
     }
   }
 
-  const cvPdf = await getPdf("cv");
-  if (cvPdf) {
-    files.push({ path: "public/uploads/cv.pdf", content: await fileToBase64(cvPdf) });
-    nextContent.cvPdfPath = "/uploads/cv.pdf";
-    nextContent.cvPdfName = cvPdf.name;
-  } else if (!nextContent.cvPdfName) {
-    nextContent.cvPdfPath = "";
+  if (cvChanged) {
+    const cvPdf = await getPdf("cv");
+    if (content.cvPdfName && cvPdf?.name !== content.cvPdfName) {
+      throw new Error("Select the CV PDF again before publishing.");
+    }
+    if (content.cvPdfName) {
+      files.push({ path: "public/uploads/cv.pdf", content: await fileToBase64(cvPdf) });
+    }
+    nextContent.cvPdfPath = content.cvPdfName ? "/uploads/cv.pdf" : "";
+    nextContent.cvPdfName = content.cvPdfName;
   }
 
   files.push({
     path: "public/site-content.json",
     content: textToBase64(`${JSON.stringify(nextContent, null, 2)}\n`),
   });
-
-  const refPath = `/repos/${OWNER}/${REPOSITORY}/git/ref/heads/${BRANCH}`;
-  const ref = await github(refPath, token);
-  const parentSha = ref.object.sha;
-  const parentCommit = await github(`/repos/${OWNER}/${REPOSITORY}/git/commits/${parentSha}`, token);
 
   const treeEntries = await Promise.all(files.map(async (file) => {
     const blob = await createBlob(token, file.content);

@@ -4,7 +4,23 @@ export const STORAGE_KEY = "wenzhe-academic-site-v2-content";
 
 export const defaultSite = defaultSiteData;
 
+const draftKey = STORAGE_KEY + "-with-base";
+
+export function loadDraft() {
+  try {
+    const draft = JSON.parse(localStorage.getItem(draftKey));
+    if (draft?.base && draft.content) return draft;
+  } catch {
+    // Keep an unreadable draft intact until the user explicitly saves.
+  }
+  return { base: defaultSite, content: defaultSite, cvChanged: false };
+}
+
 export function loadSite() {
+  return loadDraft().content;
+}
+
+export function loadLegacyDraft() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
     if (!saved) return defaultSite;
@@ -43,4 +59,6 @@ export function loadSite() {
   }
 }
 
-export function saveSite(content) { localStorage.setItem(STORAGE_KEY, JSON.stringify(content)); }
+export function saveSite(content, base, cvChanged) {
+  localStorage.setItem(draftKey, JSON.stringify({ content, base, cvChanged }));
+}
